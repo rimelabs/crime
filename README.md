@@ -17,6 +17,7 @@ Current functionalities:
 * Resampling.
 * Streaming audio codec (PCM, WAV, MP3, Ogg/Opus, WebM/Opus).
 * Time scaling (using WSOLA).
+* Bounded worker-thread `Executor` for offloading CPU-intensive DSP off async runtime threads.
 * Decoding G.711 μ-law at 8 kHz into 16 kHz PCM as it arrives (`G711MuLawDecoder`, with `pcm`).
 
 ## Feature flags

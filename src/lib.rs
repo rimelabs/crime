@@ -7,8 +7,9 @@
 //! This crate supports:
 //!   - Audio inputs as `f32` samples
 //!   - Resampling audio streams to different sample rates
-//!   - Encoding audio streams to various formats (PCM, WAV, MP3)
+//!   - Encoding audio streams to various formats (PCM, WAV, MP3, Ogg/Opus, WebM/Opus)
 //!   - Decoding G.711 μ-law into PCM as it arrives ([`G711MuLawDecoder`])
+//!   - Offloading CPU-intensive audio processing onto a bounded worker pool ([`Executor`])
 //!
 //! The main entry point is [`AudioStream`].
 
@@ -27,6 +28,8 @@ use std::pin::Pin;
 mod decode;
 #[cfg(feature = "pcm")]
 pub use decode::G711MuLawDecoder;
+mod executor;
+pub use executor::Executor;
 #[cfg(any(feature = "ogg", feature = "webm"))]
 mod opus;
 #[cfg(feature = "webm")]
@@ -176,6 +179,7 @@ fn mp3_quality_str(quality: Mp3Quality) -> &'static str {
 pub struct AudioStream<'a> {
     stream: Pin<Box<dyn Stream<Item = f32> + Send + 'a>>,
     sample_rate: u32,
+    executor: Option<Executor>,
 }
 
 impl<'a> AudioStream<'a> {
@@ -193,7 +197,23 @@ impl<'a> AudioStream<'a> {
         AudioStream {
             sample_rate,
             stream: Box::pin(stream),
+            executor: None,
         }
+    }
+
+    /// Configures this stream to offload CPU-intensive audio processing onto `executor`.
+    ///
+    /// When time scaling, resampling, or a compressed codec (MP3, Ogg/Opus, WebM/Opus)
+    /// is active, codec/filter initialization and DSP work run in bounded turns on
+    /// `executor`'s worker threads rather than inline on the polling thread.
+    ///
+    /// Uncompressed PCM and WAV streams without time scaling or resampling perform only
+    /// bounded per-sample conversion and continue to run inline without occupying a
+    /// worker thread.
+    #[must_use]
+    pub fn with_executor(mut self, executor: Executor) -> Self {
+        self.executor = Some(executor);
+        self
     }
 
     /// Commits the audio manipulation on the original audio stream.
@@ -218,20 +238,81 @@ impl<'a> AudioStream<'a> {
         time_scale_factor: f32,
         format: AudioFormat,
     ) -> Pin<Box<dyn Stream<Item = Vec<u8>> + Send + 'a>> {
-        let time_scaled_stream = if (time_scale_factor - 1.0).abs() > f32::EPSILON {
-            time_scale(self.stream, time_scale_factor, self.sample_rate).await
-        } else {
-            self.stream
-        };
-
-        let resampled_stream = if self.sample_rate != sample_rate {
-            resample(time_scaled_stream, self.sample_rate, sample_rate).await
-        } else {
-            time_scaled_stream
-        };
-
-        encode(resampled_stream, sample_rate, format).await
+        match self.executor {
+            Some(executor)
+                if uses_heavy_dsp(self.sample_rate, sample_rate, time_scale_factor, &format) =>
+            {
+                executor::offload(
+                    executor,
+                    self.stream,
+                    self.sample_rate,
+                    sample_rate,
+                    time_scale_factor,
+                    format,
+                )
+            }
+            _ => {
+                commit_inline(
+                    self.stream,
+                    self.sample_rate,
+                    sample_rate,
+                    time_scale_factor,
+                    format,
+                )
+                .await
+            }
+        }
     }
+}
+
+fn needs_time_scale(time_scale_factor: f32) -> bool {
+    (time_scale_factor - 1.0).abs() > f32::EPSILON
+}
+
+#[allow(unused_variables)]
+fn uses_heavy_dsp(
+    input_sample_rate: u32,
+    output_sample_rate: u32,
+    time_scale_factor: f32,
+    format: &AudioFormat,
+) -> bool {
+    if needs_time_scale(time_scale_factor) || input_sample_rate != output_sample_rate {
+        return true;
+    }
+    match *format {
+        #[cfg(feature = "pcm")]
+        AudioFormat::Pcm(_) => false,
+        #[cfg(feature = "wav")]
+        AudioFormat::Wav(_) => false,
+        #[cfg(feature = "mp3")]
+        AudioFormat::Mp3(_, _) => true,
+        #[cfg(feature = "ogg")]
+        AudioFormat::Ogg(_) => true,
+        #[cfg(feature = "webm")]
+        AudioFormat::Webm(_) => true,
+    }
+}
+
+pub(crate) async fn commit_inline<'a>(
+    stream: Pin<Box<dyn Stream<Item = f32> + Send + 'a>>,
+    input_sample_rate: u32,
+    output_sample_rate: u32,
+    time_scale_factor: f32,
+    format: AudioFormat,
+) -> Pin<Box<dyn Stream<Item = Vec<u8>> + Send + 'a>> {
+    let time_scaled_stream = if needs_time_scale(time_scale_factor) {
+        time_scale(stream, time_scale_factor, input_sample_rate).await
+    } else {
+        stream
+    };
+
+    let resampled_stream = if input_sample_rate != output_sample_rate {
+        resample(time_scaled_stream, input_sample_rate, output_sample_rate).await
+    } else {
+        time_scaled_stream
+    };
+
+    encode(resampled_stream, output_sample_rate, format).await
 }
 
 async fn resample<'a>(

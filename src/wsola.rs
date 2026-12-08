@@ -112,11 +112,19 @@ pub(crate) async fn time_scale<'a>(
         const NCCF_EARLY_EXIT_THRESHOLD: f32 = 0.985;
         const COMPACTION_THRESHOLD_SAMPLES: usize = 1 << 16;
 
+        assert!(
+            time_scale_factor.is_finite() && time_scale_factor > 0.0,
+            "time_scale_factor must be finite and positive, got {time_scale_factor}"
+        );
         let frame_size = (sample_rate as f32 * FRAME_DURATION_S).round() as usize;
         let mut overlap = ((frame_size as f32) * OVERLAP_FACTOR).round() as usize;
         if overlap >= frame_size { overlap = frame_size.saturating_sub(1); }
         let synth_hop = frame_size - overlap;
         let analysis_hop = ((synth_hop as f32) / time_scale_factor).round() as usize;
+        assert!(
+            analysis_hop > 0,
+            "time_scale_factor {time_scale_factor} is too large for sample rate {sample_rate}"
+        );
 
         // Adaptive search window
         let min_delta = (sample_rate as f32 * 0.015).round() as usize;
