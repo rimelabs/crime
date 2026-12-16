@@ -1,7 +1,7 @@
 //! Resampling mono audio as it arrives.
 
 use audioadapter_buffers::direct::SequentialSlice;
-use rubato::{Fft, FixedSync, Resampler};
+use rubato::{Fft, FixedSync, Resampler, WindowFunction};
 
 /// Resamples mono audio as it arrives, in chunks of 20 ms of input, and
 /// drops the FFT resampler's delay, so the first sample out lines up with the
@@ -19,12 +19,13 @@ impl ChunkedResampler {
     /// A resampler from `input_rate` to `output_rate`, in Hz.
     pub(crate) fn new(input_rate: u32, output_rate: u32) -> Self {
         let chunk_size = (20 * input_rate / 1000) as usize;
-        let resampler = Fft::<f32>::new(
+        let resampler = Fft::<f32>::new_custom(
             input_rate as usize,
             output_rate as usize,
             chunk_size,
             1,
             1,
+            WindowFunction::BlackmanHarris2,
             FixedSync::Both,
         )
         .expect("creating resampler");
