@@ -8,27 +8,28 @@
 //!   - Audio inputs as `f32` samples
 //!   - Resampling audio streams to different sample rates
 //!   - Encoding audio streams to various formats (PCM, WAV, MP3)
-//!   - Decoding G.711 μ-law into PCM as it arrives ([`G711MuLawDecoder`])
+//!   - Decoding G.711 μ-law into PCM as it arrives ([`G711MuLawDecoder`],
+//!     [`PcmDecoder`], [`ResamplingG711MuLawDecoder`])
 //!
 //! The main entry point is [`AudioStream`].
 
 use async_stream::stream;
 #[cfg(feature = "pcm")]
 use audio_codec_algorithms::encode_ulaw;
-use audioadapter_buffers::direct::SequentialSliceOfVecs;
 use futures::StreamExt;
 use futures::stream::Stream;
 #[cfg(any(feature = "pcm", feature = "wav"))]
 use half::f16;
-use rubato::{Fft, FixedSync, Resampler};
 use std::fmt::Debug;
 use std::pin::Pin;
 #[cfg(feature = "pcm")]
 mod decode;
 #[cfg(feature = "pcm")]
-pub use decode::G711MuLawDecoder;
+pub use decode::{G711MuLawDecoder, PcmDecoder, ResamplingG711MuLawDecoder};
 #[cfg(any(feature = "ogg", feature = "webm"))]
 mod opus;
+mod resample;
+use resample::ChunkedResampler;
 #[cfg(feature = "webm")]
 mod webm;
 mod wsola;
@@ -242,50 +243,24 @@ async fn resample<'a>(
     if input_rate == output_rate {
         return Box::pin(samples);
     }
-    let chunk_size = (20 * input_rate / 1000) as usize;
-    let mut resampler = Fft::<f32>::new(
-        input_rate as usize,
-        output_rate as usize,
-        chunk_size,
-        1,
-        1,
-        FixedSync::Both,
-    )
-    .expect("creating resampler");
-    let output_delay = resampler.output_delay();
-    let padding_frames = resampler.input_frames_next();
-    let mut input = Box::pin(samples.chain(futures::stream::repeat(0.0).take(padding_frames)));
-    let out_frames_max = resampler.output_frames_max();
-    Box::pin(
-        stream! {
-          let mut in_data = vec![vec![0.0f32; resampler.input_frames_max()]; 1];
-          let mut out_data = vec![vec![0.0f32; out_frames_max]; 1];
-          loop {
-            let frames_needed = resampler.input_frames_next();
-
-            in_data[0].clear();
-            for _ in 0..frames_needed {
-              match input.next().await {
-                Some(sample) => in_data[0].push(sample),
-                None => break,
-              }
+    let mut resampler = ChunkedResampler::new(input_rate, output_rate);
+    let mut samples = Box::pin(samples);
+    Box::pin(stream! {
+        let mut resampled = Vec::new();
+        while let Some(sample) = samples.next().await {
+            resampler.push([sample], &mut resampled);
+            for sample in resampled.drain(..) {
+                yield sample;
             }
-            if in_data[0].len() < frames_needed {
-              // No more pending samples. Not going to process the remainder.
-              break;
-            }
-
-            let in_adapter = SequentialSliceOfVecs::new(&in_data, 1, frames_needed).unwrap();
-            let mut out_adapter = SequentialSliceOfVecs::new_mut(&mut out_data, 1, out_frames_max).unwrap();
-            let (_in_frames, out_frames) = resampler.process_into_buffer(
-              &in_adapter, &mut out_adapter, None).unwrap();
-            for sample in out_data[0][..out_frames].iter() {
-              yield *sample;
-            }
-          }
         }
-        .skip(output_delay),
-    )
+        // Release the input as soon as it ends, not after the caller has
+        // taken the tail: it may own a channel or a model.
+        drop(samples);
+        resampler.flush(&mut resampled);
+        for sample in resampled {
+            yield sample;
+        }
+    })
 }
 
 #[allow(unused_variables)]
