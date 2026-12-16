@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let audio_stream = AudioStream::new(INPUT_SAMPLE_RATE, input_stream);
 
     futures::executor::block_on(async move {
-        let output_stream = audio_stream
+        let mut output_stream = audio_stream
             .commit(
                 OUTPUT_SAMPLE_RATE,
                 TIME_SCALE,
@@ -40,8 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await;
 
         let mut out = io::BufWriter::new(io::stdout());
-        let mut chunks = output_stream.ready_chunks(4096);
-        while let Some(chunk) = chunks.next().await {
+        while let Some(chunk) = output_stream.next().await {
             out.write_all(&chunk)?;
         }
         out.flush()?;
