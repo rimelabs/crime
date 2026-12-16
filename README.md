@@ -5,9 +5,9 @@ different output audio formats where the input is a stream of samples,
 typically coming from a machine-learning model which generates a fixed amount
 of samples in `fp32`.
 
-This crate operates entirely on streams, provides delay compensation for each
-supported operation, and thus eliminates the need for providing padding and/or
-flushing the buffer. The first audio signal in the input is guaranteed to
+Its `AudioStream` operates entirely on streams, provides delay compensation for
+each supported operation, and thus eliminates the need for providing padding
+and/or flushing the buffer. The first audio signal in the input is guaranteed to
 correspond to the first audio signal in the output, and likewise for the last
 signal.
 
@@ -18,6 +18,8 @@ Current functionalities:
 * Streaming audio codec (PCM, WAV, MP3, Ogg/Opus, WebM/Opus).
 * Time scaling (using WSOLA).
 * Decoding G.711 μ-law at 8 kHz into 16 kHz PCM as it arrives (`G711MuLawDecoder`, with `pcm`).
+* Decoding a caller's audio, 16 kHz PCM16 or 8 kHz G.711 μ-law, into 16 kHz PCM as it arrives (`PcmDecoder`, with `pcm`).
+* Decoding G.711 μ-law at 8 kHz into PCM at any rate as it arrives (`ResamplingG711MuLawDecoder`, with `pcm`). It holds back up to 60 ms, so call its `finish()` after the last bytes.
 
 ## Feature flags
 
